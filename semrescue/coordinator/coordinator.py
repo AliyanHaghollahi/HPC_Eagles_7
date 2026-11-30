@@ -17,11 +17,14 @@ same timeout, no health checks, no hedging, no backups.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 import httpx
 
+from ..backend import template
 from ..config import TIERS, tier_client_url
+from ..privacy import Vault, edge_only_keys, labels
 from .fusion import fuse
 from .health import HealthMonitor
 from .policy import chain_for, primary_tier, write_chain_for
@@ -36,6 +39,10 @@ class Coordinator:
         self.urls = urls or {t: tier_client_url(cfg, t) for t in TIERS}
         self.health = HealthMonitor(self.urls, self.ccfg)
         self.answer_ewma: dict[str, float] = {}
+        # Privacy: the glasses hold the key that decrypts the cloud's copy of personal facts.
+        self.vault = Vault(cfg["privacy"]["key_file"])
+        self.edge_only = edge_only_keys(cfg)
+        self.labels = labels(cfg)
 
     async def start(self) -> None:
         limits = httpx.Limits(max_connections=50, max_keepalive_connections=0)
@@ -58,19 +65,24 @@ class Coordinator:
         await self.stop()
 
     # ------------------------------------------------------------------ public
-    async def ask(self, query: str, scene: dict | None = None, parts: list[dict] | None = None) -> dict:
+    async def ask(self, query: str, scene: dict | None = None, parts: list[dict] | None = None,
+                  image_b64: str | None = None) -> dict:
         t0 = time.perf_counter()
         parts = parts if parts is not None else await self.router.route(query)
-        results = await self._run_graph(parts, scene)
+        results = await self._run_graph(parts, scene, image_b64)
         ordered = [results[p["id"]] for p in parts]
         fused = fuse(ordered, self.ccfg["stale_warn_s"])
         return {"query": query, "mode": "semantic_rescue" if self.fault_tolerant else "baseline",
                 "latency_s": time.perf_counter() - t0, "parts": ordered, **fused}
 
     async def write(self, ns: str, key: str, value: str) -> dict:
-        for tier in self._order(write_chain_for(ns, self.fault_tolerant)):
+        chain = write_chain_for(ns, self.fault_tolerant)
+        if ns == "personal" and key in self.edge_only:
+            chain = ["edge"]  # edge-only facts are never written to the cloud
+        for tier in self._order(chain):
+            body_value = self.vault.encrypt(value) if (ns == "personal" and tier == "cloud") else value
             try:
-                r = await self.client.post(f"{self.urls[tier]}/write", json={"ns": ns, "key": key, "value": value})
+                r = await self.client.post(f"{self.urls[tier]}/write", json={"ns": ns, "key": key, "value": body_value})
                 r.raise_for_status()
                 self._record(tier, True)
                 return {"ok": True, "tier": tier}
@@ -82,7 +94,7 @@ class Coordinator:
         return self.health.snapshot()
 
     # ------------------------------------------------------------------ graph
-    async def _run_graph(self, parts: list[dict], scene: dict | None) -> dict[str, dict]:
+    async def _run_graph(self, parts: list[dict], scene: dict | None, image_b64: str | None = None) -> dict[str, dict]:
         done: dict[str, dict] = {}
         tasks: dict[str, asyncio.Task] = {}
 
@@ -96,7 +108,7 @@ class Coordinator:
                 for d, r in zip(deps, dep_results):
                     if p["arg"] == f"${d}":
                         p["arg"] = r["value"]
-            return await self._run_part(p, scene)
+            return await self._run_part(p, scene, image_b64)
 
         for p in parts:  # parts are listed in dependency order
             tasks[p["id"]] = asyncio.create_task(run(p))
@@ -105,11 +117,14 @@ class Coordinator:
         return done
 
     # ------------------------------------------------------------------ one part
-    async def _run_part(self, part: dict, scene: dict | None) -> dict:
+    async def _run_part(self, part: dict, scene: dict | None, image_b64: str | None = None) -> dict:
         t0 = time.perf_counter()
         deadline = t0 + self.ccfg["part_deadline_s"]
-        candidates = self._order(chain_for(part["op"], self.fault_tolerant))
-        payload = {"op": part["op"], "arg": part["arg"], "text": part.get("text", ""), "scene": scene}
+        edge_only = part["op"] in ("personal_lookup", "position") and part["arg"] in self.edge_only
+        candidates = self._order(chain_for(part["op"], self.fault_tolerant, edge_only))
+        payload = {"op": part["op"], "arg": part["arg"], "text": part.get("text", "")}
+        if part["op"].startswith("scene_"):  # the camera view goes only to scene parts
+            payload.update(scene=scene, image_b64=image_b64)
         attempts: list[dict] = []
         pending: dict[asyncio.Task, str] = {}
         idx, hedged = 0, False
@@ -137,7 +152,8 @@ class Coordinator:
                 for task in finished:
                     tier = pending.pop(task)
                     out = task.result()
-                    attempts.append({"tier": tier, "outcome": out["outcome"], "latency_s": round(out["latency_s"], 4)})
+                    attempts.append({"tier": tier, "outcome": out["outcome"], "latency_s": round(out["latency_s"], 4),
+                                     "bytes_sent": out.get("bytes_sent", 0), "bytes_received": out.get("bytes_received", 0)})
                     if out["outcome"] in ("ok", "not_found"):
                         for other, otier in pending.items():  # the losers of a hedge were too slow
                             other.cancel()
@@ -159,8 +175,15 @@ class Coordinator:
 
     async def _call(self, tier: str, payload: dict) -> dict:
         t0 = time.perf_counter()
+        body = json.dumps(payload).encode("utf-8")
+        # A tier the health monitor already marks DOWN is still tried as a last resort, but
+        # with a short timeout, so a known-dead tier cannot hold the user for the full timeout.
+        timeout = self.ccfg["request_timeout_s"]
+        if self.fault_tolerant and not self.health.tiers[tier].available:
+            timeout = min(timeout, 1.0)
         try:
-            r = await self.client.post(f"{self.urls[tier]}/answer", json=payload)
+            r = await self.client.post(f"{self.urls[tier]}/answer", content=body, timeout=timeout,
+                                       headers={"content-type": "application/json"})
             lat = time.perf_counter() - t0
             if r.status_code == 404:
                 self._record(tier, True, lat)
@@ -169,7 +192,12 @@ class Coordinator:
                 return {"outcome": "refused", "latency_s": lat}
             r.raise_for_status()
             self._record(tier, True, lat)
-            return {"outcome": "ok", "latency_s": lat, "data": r.json()}
+            data = r.json()
+            if data.get("encrypted"):  # cloud copy of a personal fact: decrypt on the glasses
+                value = self.vault.decrypt(data["value_enc"])
+                data.update(value=value, answer=template(payload["op"], value, self.labels.get(payload["arg"], "")))
+            return {"outcome": "ok", "latency_s": lat, "data": data, "bytes_sent": len(body),
+                    "bytes_received": len(r.content)}
         except httpx.TimeoutException:
             self._record(tier, False)
             return {"outcome": "timeout", "latency_s": time.perf_counter() - t0}

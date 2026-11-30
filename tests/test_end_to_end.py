@@ -108,3 +108,57 @@ def test_write_during_edge_outage_reaches_edge_after_recovery(cluster):
         return w, await cluster.read("edge", "personal", "diet.allergy")
     w, rec = run(go())
     assert w["tier"] == "cloud" and rec["value"] == "shellfish"
+
+
+# ---------------------------------------------------------------- v2: cloud-only backup + privacy
+GATE_PART = [{"id": "p1", "op": "personal_lookup", "arg": "trip.gate", "text": "which gate is mine"}]
+CONTACT_PART = [{"id": "p1", "op": "personal_lookup", "arg": "user.emergency_contact", "text": "emergency contact"}]
+
+
+def test_cloud_not_used_when_edge_and_fog_are_healthy(cluster):
+    async def go():
+        async with Coordinator(CFG, GoldRouter()) as co:
+            return [await co.ask(q, SCENE) for q in (GATE, SIGN)]
+    for r in run(go()):
+        assert r["status"] == "complete"
+        assert all(a["tier"] != "cloud" for p in r["parts"] for a in p["attempts"])
+
+
+def test_cloud_stores_only_ciphertext_and_no_edge_only_facts(cluster):
+    async def go():
+        await asyncio.sleep(1.2)  # one sync round
+        return (await cluster.read("cloud", "personal", "trip.gate"),
+                await cluster.read("cloud", "personal", "user.emergency_contact"))
+    gate, contact = run(go())
+    assert gate is not None and "E27" not in gate["value"]   # encrypted
+    assert contact is None                                     # edge-only: never copied
+
+
+def test_fog_down_map_goes_to_cloud_not_edge(cluster):
+    async def go():
+        await cluster.partition("fog")
+        try:
+            async with Coordinator(CFG, GoldRouter()) as co:
+                await asyncio.sleep(1.2)
+                return await co.ask(GATE)
+        finally:
+            await cluster.heal("fog")
+    r = run(go())
+    assert r["status"] == "complete"
+    assert [p["tier"] for p in r["parts"]] == ["edge", "cloud"]
+
+
+def test_edge_down_cloud_answer_is_decrypted_on_glasses_edge_only_degrades(cluster):
+    async def go():
+        await cluster.crash("edge")
+        try:
+            async with Coordinator(CFG, GoldRouter()) as co:
+                await asyncio.sleep(1.2)
+                return (await co.ask("gate", parts=[dict(p) for p in GATE_PART]),
+                        await co.ask("contact", parts=[dict(p) for p in CONTACT_PART]))
+        finally:
+            await cluster.restart("edge")
+    gate, contact = run(go())
+    assert gate["parts"][0]["tier"] == "cloud" and gate["parts"][0]["value"] == "E27"
+    assert contact["status"] == "failed"                       # graceful: no cloud copy exists
+    assert all(a["tier"] != "cloud" for a in contact["parts"][0]["attempts"])

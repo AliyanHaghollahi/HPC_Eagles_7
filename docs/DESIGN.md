@@ -2,14 +2,20 @@
 
 Fault-tolerant semantic routing for the smart-glasses system (edge, fog, cloud).
 
+**Version 2 (professor's feedback):** edge and fog are the primary tiers and the **cloud is the
+only backup**. Edge fails -> cloud. Fog fails -> cloud (the edge no longer backs up the fog).
+Both fail -> cloud answers what it can. When edge and fog are both healthy the cloud is not used.
+The cloud's copy of personal facts is **encrypted** (key only on the edge and the glasses), and
+facts marked edge-only never leave the edge. Prototype plan: [PROTOTYPE.md](PROTOTYPE.md).
+
 ## 1. System assumptions
 
 | Component | Device | Holds | Can do |
 |---|---|---|---|
 | Smart glasses (coordinator) | glasses / phone | nothing permanent | router, failure detection, failover, template fusion |
-| Edge | Raspberry Pi 5 | **personal store** (bookings, schedule, allergies, sizes, memberships, device position) + a **cached copy of the floor map** | personal lookups, map lookups. No vision model. |
+| Edge | Raspberry Pi 5 | **personal store** (bookings, schedule, allergies, sizes, memberships, device position) | personal lookups. No vision model. |
 | Fog | laptop | **floor map** (rooms, gates, exits) + camera scene | map lookups, scene reading/description (vision). **Never personal data.** |
-| Cloud | cloud VM | **backup replicas** of the personal store and the floor map | everything, but it is the farthest tier (WAN delay) |
+| Cloud | cloud VM | **backup**: encrypted copy of the personal store, the floor map, a vision model | everything except edge-only facts; only used when edge or fog fails |
 
 The glasses are connected to all three tiers. The coordinator runs on the glasses side so
 that routing and fusion still work when any one tier is down. (In the research system the
@@ -41,9 +47,10 @@ The rule: **first, who holds the data; second, who is closest.**
 
 | Sub-query | Primary | Backups, in order | Reason |
 |---|---|---|---|
-| Personal fact ("what is my seat") | Edge | **Cloud** | Only edge and cloud hold personal data. |
+| Personal fact ("what is my seat") | Edge | **Cloud** | Cloud holds an encrypted copy; the glasses decrypt it. |
+| Edge-only personal fact (e.g. emergency contact) | Edge | none | Never copied off the edge: if the edge is down, the answer is partial (graceful degradation). |
 | Device position ("where am I") | Edge | Cloud | Cloud holds the last synced position, flagged with its age. |
-| Map / directions ("where is the restroom") | Fog | **Edge**, then Cloud | The map is not private, so the edge keeps a cached copy: closest backup. |
+| Map / directions ("where is the restroom") | Fog | **Cloud** | Cloud is the single backup tier. |
 | Scene ("what does this sign say") | Fog | **Cloud** | Needs a vision model; the Pi edge has none. |
 
 ### "If the edge fails, is the fog the better option because it is closer?"
@@ -54,9 +61,16 @@ to the fog). A fast tier without the data cannot answer, so the backup for perso
 cloud, which holds a synced backup of the edge store. The cost is extra delay (WAN round trip,
 about 150 ms more in our setup), and the answer can be slightly out of date (see section 4).
 
-It is different the other way round: **if the fog fails, the edge is the best backup for map
-questions**, because map data is not private and the edge is the closest tier. For scene
-questions the edge cannot help (no vision), so they go to the cloud.
+The other way round, the edge does not back up the fog either (v2): if the fog fails, map and
+scene parts go to the cloud. This keeps the Pi simple (no map cache, no model) and gives one clear
+rule: **the cloud is the backup for everything.**
+
+**Privacy when the cloud steps in.** Personal facts sit in the cloud only as ciphertext
+(Fernet/AES; key on the edge and glasses only). The cloud returns the ciphertext and the glasses
+decrypt it and build the sentence from a template, so the cloud never sees the plain value.
+Facts marked `"backup": false` in `data/personal.json` are never synced. Camera photos go to the
+cloud only while the fog is down, are resized to 1024 px with metadata (EXIF/GPS) removed, and
+are not stored there. On the prototype the cloud is our own Chameleon VM, not a third-party API.
 
 The only way to make the fog a personal backup would be to copy personal data onto the fog,
 which breaks the privacy rule of the routing project. We keep that rule and enforce it in
@@ -87,7 +101,8 @@ the edge and the fog each run one delta-sync round with the cloud:
 | Data | Direction | Notes |
 |---|---|---|
 | Personal store | edge -> cloud, and cloud -> edge | cloud -> edge carries writes made while the edge was down |
-| Floor map | cloud <-> fog, cloud -> edge (cache) | map updates (e.g. "elevator out of service") reach every tier |
+| Personal store | encrypted on the way to the cloud | edge-only facts are skipped |
+| Floor map | cloud <-> fog | map updates (e.g. "elevator out of service") reach the cloud backup |
 | Personal store -> fog | **never** | blocked on the cloud side too (HTTP 403) |
 
 Conflicts are resolved with *last-writer-wins* on `(updated_at, origin)`. Every record keeps its
@@ -147,9 +162,9 @@ need the testbed run with Ollama (see the README).
 
 - Clocks: last-writer-wins assumes the device clocks are roughly in sync (NTP). Hybrid logical
   clocks would remove that assumption.
-- The cloud backup holds personal data in plain text. Encrypting it at rest (key on the edge and
-  glasses) is the obvious next step.
+- (done in v2) The cloud backup holds personal facts only as ciphertext.
 - Position from the cloud is only the last synced position; for navigation it can be wrong
   after a few seconds. It is labelled with its age.
-- Measured on one machine with emulated delays; the Pi 5 / laptop / cloud testbed is next.
+- Measured on one machine with emulated delays; the Pi 5 / lab PC / Chameleon prototype is next
+  (see PROTOTYPE.md).
 - The trained SLM router plugs in through `SLMRouter`; the experiments do not use it.

@@ -9,3 +9,6 @@ runtime/
 *.db-shm
 config/testbed.yaml
 .DS_Store
+secrets/
+config/prototype.local.yaml
+results/prototype/

@@ -1,0 +1,9 @@
+scenario,mode,queries,complete_pct,partial_pct,failed_pct,parts_correct_pct,cloud_parts_pct,p50_ms,p95_ms,bytes_to_cloud_per_query,detection_s
+normal,baseline,30,100.0,0.0,0.0,100.0,0.0,137.8,148.4,0,
+normal,semantic_rescue,30,100.0,0.0,0.0,100.0,0.0,137.5,147.7,0,
+edge_down,baseline,30,40.0,50.0,10.0,60.0,0.0,2005.7,2007.3,0,
+edge_down,semantic_rescue,30,90.0,10.0,0.0,93.3,33.3,139.4,2004.6,42,1.195
+fog_down,baseline,30,10.0,50.0,40.0,40.0,0.0,2006.1,2009.1,0,
+fog_down,semantic_rescue,30,100.0,0.0,0.0,100.0,60.0,288.3,832.7,165089,1.202
+edge_and_fog_down,baseline,30,0.0,0.0,100.0,0.0,0.0,2005.6,2007.9,0,
+edge_and_fog_down,semantic_rescue,30,90.0,10.0,0.0,93.3,93.3,289.0,2005.4,165131,1.197

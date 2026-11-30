@@ -26,12 +26,20 @@ from .faults.proxy import FaultProxy
 
 
 class LocalCluster:
-    def __init__(self, cfg: dict, runtime_dir: str | Path | None = None, quiet: bool = True):
+    """Simulation: all tiers as processes on this machine."""
+
+    def __init__(self, cfg: dict, runtime_dir: str | Path | None = None, quiet: bool = True,
+                 auto_restart: bool = False, restart_delay_s: float = 0.1):
         self.cfg = cfg
         self.dir = Path(runtime_dir or tempfile.mkdtemp(prefix="semrescue_"))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.quiet = quiet
         self.procs: dict[str, subprocess.Popen] = {}
+        # Emulates Docker's "restart: unless-stopped" policy: a tier process that exits on
+        # its own (crash) is started again. Tiers stopped by the runner are not restarted.
+        self.auto_restart, self.restart_delay_s = auto_restart, restart_delay_s
+        self.restarts: list[tuple[str, float]] = []
+        self._supervisor = None
         self._db_gen: dict[str, int] = {}
         self.proxies: dict[str, FaultProxy] = {}
         self.cfg_path = self.dir / "cluster_config.yaml"
@@ -46,6 +54,8 @@ class LocalCluster:
             self._spawn(t)
         for t in ("edge", "fog"):
             await self.wait_healthy(t, need_sync=True)
+        if self.auto_restart:
+            self._supervisor = asyncio.create_task(self._supervise())
         if self.cfg["network"].get("use_proxy"):
             for t in TIERS:
                 p = FaultProxy(self.cfg["network"]["proxy_ports"][t], self.cfg["tiers"][t]["host"],
@@ -53,7 +63,18 @@ class LocalCluster:
                 await p.start()
                 self.proxies[t] = p
 
+    async def _supervise(self) -> None:
+        while True:
+            await asyncio.sleep(0.1)
+            for t, p in list(self.procs.items()):
+                if p.poll() is not None:  # exited by itself -> restart, like Docker
+                    await asyncio.sleep(self.restart_delay_s)
+                    self._spawn(t)
+                    self.restarts.append((t, time.time()))
+
     async def stop(self) -> None:
+        if self._supervisor:
+            self._supervisor.cancel()
         for p in self.proxies.values():
             await p.stop()
         for t in list(self.procs):
@@ -101,7 +122,10 @@ class LocalCluster:
 
     # ---------------------------------------------------------------- faults
     async def crash(self, tier: str) -> None:
-        self._kill(tier)
+        if self.auto_restart:  # crash from inside, like a real fault; the supervisor restarts it
+            await self.admin(tier, "/admin/crash")
+        else:
+            self._kill(tier)
 
     async def restart(self, tier: str, wipe: bool = False) -> None:
         self._kill(tier)
@@ -141,3 +165,56 @@ class LocalCluster:
 
     def cleanup(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class RemoteCluster:
+    """Prototype: the tiers run on real devices (Pi, laptop/lab PC, cloud VM). This only runs
+    a fault proxy in front of each tier on the coordinator's machine, so the runner can cut a
+    link (partition) or crash a tier (via its /admin/crash endpoint) at a known time."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.proxies: dict[str, FaultProxy] = {}
+
+    async def start(self) -> None:
+        for t in TIERS:
+            await self.wait_healthy(t)
+            p = FaultProxy(self.cfg["network"]["proxy_ports"][t], self.cfg["tiers"][t]["host"],
+                           self.cfg["tiers"][t]["port"], self.cfg["network"].get("link_delay_ms", {}).get(t, 0))
+            await p.start()
+            self.proxies[t] = p
+
+    async def stop(self) -> None:
+        for p in self.proxies.values():
+            await p.stop()
+
+    async def __aenter__(self):
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.stop()
+
+    async def wait_healthy(self, tier: str, need_sync: bool = False, timeout_s: float = 60.0) -> None:
+        await LocalCluster.wait_healthy(self, tier, need_sync, timeout_s)
+
+    async def partition(self, tier: str) -> None:
+        self.proxies[tier].set_mode("partition")
+
+    async def heal(self, tier: str) -> None:
+        self.proxies[tier].set_mode("pass")
+
+    async def crash(self, tier: str) -> None:
+        await self.admin(tier, "/admin/crash")
+
+    async def slow(self, tier: str, ms: int) -> None:
+        await self.admin(tier, "/admin/slow", {"ms": ms})
+
+    async def admin(self, tier: str, path: str, params: dict | None = None, method: str = "POST"):
+        return await LocalCluster.admin(self, tier, path, params, method)
+
+    async def read(self, tier: str, ns: str, key: str):
+        return await LocalCluster.read(self, tier, ns, key)
+
+    def cleanup(self) -> None:
+        pass

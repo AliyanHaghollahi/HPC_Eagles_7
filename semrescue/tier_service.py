@@ -1,10 +1,10 @@
 """Edge / Fog / Cloud tier service.
 
 One program, three roles:
-  edge  (Raspberry Pi 5): personal facts + device position, cached floor map, no vision
-  fog   (laptop):         floor map + camera scene (vision), NO personal data (privacy rule)
-  cloud (backup tier):    replica of the personal store (from edge) and the floor map,
-                          can do vision; slower to reach (WAN)
+  edge  (Raspberry Pi 5): personal facts + device position (plaintext, on the user's device)
+  fog   (laptop):         floor map + camera images (vision model), NO personal data
+  cloud (backup tier):    ENCRYPTED copy of the personal facts (cannot read them), copy of the
+                          floor map, vision model; used only when edge or fog fails
 
 Run:  python -m semrescue.tier_service --role edge
 """
@@ -12,20 +12,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import contextlib
 import time
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from .backend import make_backend
+from .backend import MockBackend, make_backend
+from .privacy import Vault, edge_only_keys
 from .config import load_config, load_json, resolve_path, tier_direct_url
 from .store import Store
 from .sync import SYNC_PLAN, SyncAgent
 
 # Which operations each tier can answer.
 CAPABILITIES = {
-    "edge": {"personal_lookup", "position", "map_lookup"},
+    "edge": {"personal_lookup", "position"},
     "fog": {"map_lookup", "scene_read", "scene_describe"},
     "cloud": {"personal_lookup", "position", "map_lookup", "scene_read", "scene_describe"},
 }
@@ -39,7 +41,8 @@ class AnswerRequest(BaseModel):
     op: str
     arg: str = ""
     text: str = ""
-    scene: dict | None = None
+    scene: dict | None = None      # simulation: text description of the camera view
+    image_b64: str | None = None   # prototype: the real camera image (JPEG, base64)
 
 
 class WriteRequest(BaseModel):
@@ -72,8 +75,12 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
 
     sync_agent = None
     if role in SYNC_PLAN:
+        vault, skip = None, set()
+        if role == "edge":  # personal facts leave the edge only encrypted, edge-only facts never
+            vault, skip = Vault(cfg["privacy"]["key_file"]), edge_only_keys(cfg)
         sync_agent = SyncAgent(role, store, tier_direct_url(cfg, "cloud"),
-                               cfg["sync"]["interval_s"], cfg["sync"].get("push_on_write", False))
+                               cfg["sync"]["interval_s"], cfg["sync"].get("push_on_write", False),
+                               vault=vault, skip_keys=skip)
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -115,22 +122,26 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
                 raise HTTPException(404, f"no personal record {req.arg}")
             value, label = rec["value"], labels.get(req.arg, req.arg)
             if role == "cloud":
+                # The cloud holds only ciphertext: return it as is; the glasses decrypt it
+                # and phrase the answer themselves. No model on the cloud ever sees it.
                 last = store.meta_get("last_push_from:edge")
-                staleness = time.time() - float(last) if last else float("inf")
+                staleness = time.time() - float(last) if last else None
+                return {"tier": role, "op": req.op, "encrypted": True, "value_enc": value,
+                        "answer": None, "value": None,
+                        "staleness_s": None if staleness is None else round(staleness, 3)}
         elif req.op == "map_lookup":
             rec = store.get("map", req.arg)
             if rec is None:
                 raise HTTPException(404, f"place not in floor map: {req.arg}")
             value, label = rec["value"], req.arg
-            if role == "edge":  # cached copy
-                last = store.meta_get("last_sync_ok")
-                staleness = time.time() - float(last) if last else float("inf")
         else:  # scene ops: the image/scene travels with the request
             scene = req.scene or {}
             items = scene.get("text") if req.op == "scene_read" else scene.get("objects")
             value, label = "; ".join(items or []) or "nothing readable", "scene"
 
-        text = await backend.generate(req.op, req.text, value, label)
+        text = await backend.generate(req.op, req.text, value, label, image_b64=req.image_b64)
+        if req.op in SCENE_OPS and req.image_b64 and not isinstance(backend, MockBackend):
+            value = text  # a real vision model read the image: its answer is the value
         return {"tier": role, "op": req.op, "answer": text, "value": value,
                 "staleness_s": None if staleness == float("inf") else round(staleness, 3)}
 
@@ -178,6 +189,13 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
             return {"records": recs, "cursor": max_seq}
 
     # ------------------------------------------------------------ admin / fault injection
+    @app.post("/admin/crash")
+    async def admin_crash():
+        """Crash this tier on purpose (the process exits). Under Docker with a restart
+        policy the container comes back by itself; without it the tier stays down."""
+        asyncio.get_running_loop().call_later(0.2, os._exit, 1)
+        return {"crashing": role, "at": time.time()}
+
     @app.post("/admin/slow")
     async def admin_slow(ms: int = 0):
         """Gray failure: the tier stays up and answers health checks, but /answer is slow

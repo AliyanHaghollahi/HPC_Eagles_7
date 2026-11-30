@@ -38,6 +38,11 @@ coordinator:
   breaker_open_s: 5.0      # how long the circuit stays open before a trial request
   stale_warn_s: 30         # warn the user if a backup answer is older than this
 
+privacy:
+  # Key that encrypts the cloud's copy of personal facts. It exists only on the edge and the
+  # glasses; never copy it to the cloud machine. Created automatically on first run.
+  key_file: secrets/user.key
+
 data:
   personal: data/personal.json
   floor_map: data/floor_map.json

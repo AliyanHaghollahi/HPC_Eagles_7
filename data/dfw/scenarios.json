@@ -1,0 +1,65 @@
+{
+  "about": "DFW Terminal E assistive queries for the SemanticRescue prototype. Photos taken by the team at DFW. 'gold' is the expected answer: an exact value for personal facts, and keyword groups for scene answers (each group must match at least one of its words, case-insensitive). 'sim_scene' is a hand-written description of the photo used ONLY in simulation (mock vision); the prototype sends the real image instead.",
+  "queries": [
+    {"id": "D01", "type": "mixed", "query": "Which way to my gate?", "image": "dfw02_gates_e22_e30_left.jpg",
+     "sim_scene": {"text": ["Admirals Club and Gates E22-E30, arrow pointing left", "Women's restroom on the left"], "objects": []},
+     "parts": [{"id": "p1", "op": "personal_lookup", "arg": "trip.gate", "text": "which gate is on my boarding pass"},
+               {"id": "p2", "op": "scene_read", "arg": "", "text": "which way to the gates shown on the signs"}],
+     "gold": {"p1": "E27", "p2": [["e22"], ["left"]]}},
+
+    {"id": "D02", "type": "mixed", "query": "Is this my baggage carousel?", "image": "dfw03_bag_claim_e34.jpg",
+     "sim_scene": {"text": ["Baggage carousel E34 straight ahead", "Carousel E33 to the left"], "objects": []},
+     "parts": [{"id": "p1", "op": "personal_lookup", "arg": "trip.bag_claim", "text": "which carousel are my bags on"},
+               {"id": "p2", "op": "scene_read", "arg": "", "text": "which carousel number is in front of me"}],
+     "gold": {"p1": "E34", "p2": [["e34"]]}},
+
+    {"id": "D03", "type": "mixed", "query": "Where do I meet my ride?", "image": "dfw10_exit_pickup_rideapp.jpg",
+     "sim_scene": {"text": ["EXIT to: Passenger Pick Up and Ride App, straight ahead through the doors", "Terminal Link to A B C D and Rail, straight ahead"], "objects": []},
+     "parts": [{"id": "p1", "op": "personal_lookup", "arg": "trip.ride", "text": "what ride did I book"},
+               {"id": "p2", "op": "scene_read", "arg": "", "text": "where is passenger pick up"}],
+     "gold": {"p1": "an Uber at Passenger Pick Up", "p2": [["pick up", "pickup", "pick-up"]]}},
+
+    {"id": "D04", "type": "mixed", "query": "Where do I check in for my flight?", "image": "dfw07_ticketing_american.jpg",
+     "sim_scene": {"text": ["Ticketing, American, straight ahead"], "objects": []},
+     "parts": [{"id": "p1", "op": "personal_lookup", "arg": "trip.airline", "text": "which airline am I flying"},
+               {"id": "p2", "op": "scene_read", "arg": "", "text": "where is the ticketing counter for this airline"}],
+     "gold": {"p1": "American Airlines", "p2": [["ticketing"], ["american"]]}},
+
+    {"id": "D05", "type": "environmental", "query": "Where are the toilets?", "image": "dfw08_toilets_elevator_security.jpg",
+     "sim_scene": {"text": ["Toilets and Bag Claim E37, E38 straight ahead", "Elevator to Lower Level: rental cars, parking, taxi, to the right"], "objects": []},
+     "parts": [{"id": "p1", "op": "scene_read", "arg": "", "text": "where are the toilets"}],
+     "gold": {"p1": [["toilet", "restroom"]]}},
+
+    {"id": "D06", "type": "environmental", "query": "How do I get to ground transportation?", "image": "dfw05_exit_ground_transport.jpg",
+     "sim_scene": {"text": ["EXIT to: Ground Transportation, Exit and Bag Claim, to the right", "Gate E31 on the left"], "objects": []},
+     "parts": [{"id": "p1", "op": "scene_read", "arg": "", "text": "which way to ground transportation"}],
+     "gold": {"p1": [["ground transportation"], ["right"]]}},
+
+    {"id": "D07", "type": "environmental", "query": "What is in front of me?", "image": "dfw01_corridor_admirals_skylink.jpg",
+     "sim_scene": {"text": [], "objects": ["a wide corridor", "people walking with rolling luggage ahead", "a gold statue on the right", "a sandwich shop on the left"]},
+     "parts": [{"id": "p1", "op": "scene_describe", "arg": "", "text": "what is in front of me"}],
+     "gold": {"p1": [["people", "person", "passenger", "traveler", "travelers", "man", "woman"]]}},
+
+    {"id": "D08", "type": "personal", "query": "What is my flight?", "image": null,
+     "parts": [{"id": "p1", "op": "personal_lookup", "arg": "trip.flight", "text": "what is my flight"}],
+     "gold": {"p1": "AA 2387 to Chicago"}},
+
+    {"id": "D09", "type": "mixed", "query": "Where is security, and who is my emergency contact?", "image": "dfw09_ticketing_security_split.jpg",
+     "note": "The emergency contact is edge-only (never copied to the cloud), so when the edge is down this query can only be answered partially: graceful degradation.",
+     "sim_scene": {"text": ["Ticketing (all other airlines), Bag Claim E31-E34, Toilets: to the left", "Ticketing American, Security Checkpoint, Bag Claim E37-E38: to the right"], "objects": []},
+     "parts": [{"id": "p1", "op": "scene_read", "arg": "", "text": "which way to the security checkpoint"},
+               {"id": "p2", "op": "personal_lookup", "arg": "user.emergency_contact", "text": "who is my emergency contact"}],
+     "gold": {"p1": [["security"], ["right"]], "p2": "Sara, +1 555 0100"}},
+
+    {"id": "D10", "type": "environmental", "query": "Which way to baggage claim?", "image": "dfw06_yellow_arch_bag_claim.jpg",
+     "sim_scene": {"text": ["Ground Transportation, Exit / Bag Claim, to the right", "Gates E31-E38 straight ahead"], "objects": []},
+     "parts": [{"id": "p1", "op": "scene_read", "arg": "", "text": "which way to baggage claim"}],
+     "gold": {"p1": [["bag claim", "baggage claim", "baggage"], ["right"]]}}
+  ],
+  "scenarios": [
+    {"id": "S0", "name": "normal", "down": []},
+    {"id": "S1", "name": "edge_down", "down": ["edge"]},
+    {"id": "S2", "name": "fog_down", "down": ["fog"]},
+    {"id": "S3", "name": "edge_and_fog_down", "down": ["edge", "fog"]}
+  ]
+}

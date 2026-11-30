@@ -16,8 +16,21 @@ def test_personal_data_never_routed_to_fog():
 
 def test_baseline_uses_primary_only():
     assert chain_for("personal_lookup", False) == ["edge"]
-    assert chain_for("map_lookup", True) == ["fog", "edge", "cloud"]
-    assert chain_for("scene_read", True) == ["fog", "cloud"]  # edge has no vision
+    assert chain_for("map_lookup", True) == ["fog", "cloud"]      # v2: cloud is the only backup
+    assert chain_for("scene_read", True) == ["fog", "cloud"]
+    assert chain_for("personal_lookup", True) == ["edge", "cloud"]
+    assert chain_for("personal_lookup", True, edge_only=True) == ["edge"]  # never to the cloud
+
+
+def test_vault_round_trip(tmp_path):
+    from semrescue.privacy import Vault
+    v = Vault(tmp_path / "k.key")
+    token = v.encrypt("E27")
+    assert "E27" not in token and v.decrypt(token) == "E27"
+    other = Vault(tmp_path / "other.key")
+    import pytest
+    with pytest.raises(ValueError):
+        other.decrypt(token)
 
 
 def test_store_last_writer_wins_and_changes():
@@ -70,3 +83,41 @@ def test_keyword_router():
     parts = asyncio.run(r.route("What does this sign say and what is my seat number?"))
     assert [p["op"] for p in parts] == ["scene_read", "personal_lookup"]
     assert parts[1]["arg"] == "boarding_pass.seat"
+
+
+def _fake_client(monkeypatch, handler):
+    import httpx
+    import semrescue.backend as be
+    real = httpx.AsyncClient
+    monkeypatch.setattr(be.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+
+def test_ollama_vision_request_carries_image(monkeypatch):
+    import json, httpx
+    from semrescue.backend import OllamaBackend
+    seen = {}
+
+    def handler(req):
+        seen.update(json.loads(req.content)); seen["url"] = str(req.url)
+        return httpx.Response(200, json={"response": "Gates E22 to E30 are to the left."})
+    _fake_client(monkeypatch, handler)
+    out = asyncio.run(OllamaBackend("http://fog:11434", "qwen2.5vl:3b").generate(
+        "scene_read", "which way to my gate", "", image_b64="QUJD"))
+    assert out.startswith("Gates E22") and seen["images"] == ["QUJD"] and seen["url"].endswith("/api/generate")
+
+
+def test_openai_compatible_request_carries_image_and_key(monkeypatch):
+    import json, httpx
+    from semrescue.backend import OpenAICompatBackend
+    monkeypatch.setenv("CLOUD_API_KEY", "test-key")
+    seen = {}
+
+    def handler(req):
+        seen["body"] = json.loads(req.content); seen["auth"] = req.headers.get("authorization")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Baggage claim E34."}}]})
+    _fake_client(monkeypatch, handler)
+    out = asyncio.run(OpenAICompatBackend("https://api.example/v1", "some-vlm").generate(
+        "scene_read", "is this my carousel", "", image_b64="QUJD"))
+    parts = seen["body"]["messages"][0]["content"]
+    assert out == "Baggage claim E34." and seen["auth"] == "Bearer test-key"
+    assert parts[1]["image_url"]["url"] == "data:image/jpeg;base64,QUJD"

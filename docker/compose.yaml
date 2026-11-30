@@ -1,0 +1,42 @@
+# SemanticRescue tiers as containers (course concept: containers + restart policy).
+# On each device start only its own tier, from the repo folder:
+#   Pi 5 (edge):        docker compose -f docker/compose.yaml up -d --build edge
+#   lab PC/laptop (fog): docker compose -f docker/compose.yaml up -d --build fog
+#   cloud VM (cloud):    docker compose -f docker/compose.yaml up -d --build cloud
+# CONFIG picks the config file (default config/default.yaml = everything on one machine).
+#   CONFIG=config/prototype.yaml docker compose -f docker/compose.yaml up -d edge
+#
+# restart: unless-stopped  -> if the tier process crashes, Docker starts it again (self-healing).
+# runtime volume           -> the restarted tier keeps its database.
+# Only the edge gets the secrets folder (the key that encrypts the cloud copy of personal facts).
+x-tier: &tier
+  build: {context: .., dockerfile: docker/Dockerfile}
+  image: semrescue-tier
+  network_mode: host          # same addresses as running without Docker (Linux hosts)
+  restart: unless-stopped
+  volumes:
+    - ../config:/app/config:ro
+services:
+  edge:
+    <<: *tier
+    container_name: sr-edge
+    environment: {ROLE: edge, PORT: "8001", CONFIG: "${CONFIG:-config/default.yaml}"}
+    volumes:
+      - ../config:/app/config:ro
+      - ../secrets:/app/secrets
+      - edge-data:/app/runtime
+  fog:
+    <<: *tier
+    container_name: sr-fog
+    environment: {ROLE: fog, PORT: "8002", CONFIG: "${CONFIG:-config/default.yaml}"}
+    volumes:
+      - ../config:/app/config:ro
+      - fog-data:/app/runtime
+  cloud:
+    <<: *tier
+    container_name: sr-cloud
+    environment: {ROLE: cloud, PORT: "8003", CONFIG: "${CONFIG:-config/default.yaml}"}
+    volumes:
+      - ../config:/app/config:ro
+      - cloud-data:/app/runtime
+volumes: {edge-data: {}, fog-data: {}, cloud-data: {}}
