@@ -7,7 +7,7 @@
 # Addresses: Tailscale IPs (100.x.y.z) are easiest - no ports opened to the internet.
 
 tiers:
-  edge:  {host: 100.64.0.11, port: 8001}      # Raspberry Pi 5  (TODO: put the Pi's Tailscale IP here)
+  edge:  {host: 100.123.137.79, port: 8001}      # Raspberry Pi 5  (TODO: put the Pi's Tailscale IP here)
   fog:   {host: 100.119.213.115, port: 8002}  # dell-fog
   cloud: {host: 100.79.72.53, port: 8003}     # semrescue-cloud (Chameleon KVM@TACC, m1.xlarge)
   # glasses = razer-glasses (100.81.70.7) runs the demo / experiments
