@@ -1,0 +1,58 @@
+# SemanticRescue PROTOTYPE configuration: our real devices (Tailscale addresses).
+# The SAME file is used on every device (it is in git, so `git pull` updates it everywhere).
+#   edge  = Raspberry Pi 5 (8 GB)            template answers, no LLM needed
+#   fog   = lab PC / laptop                  Ollama vision model for the camera photo
+#   cloud = Chameleon KVM@TACC VM (backup)   Ollama vision model on the VM, no paid API
+#   glasses/coordinator = your laptop        runs scripts/run_dfw.py (and the fault proxies)
+# Addresses: Tailscale IPs (100.x.y.z) are easiest - no ports opened to the internet.
+
+tiers:
+  edge:  {host: 100.64.0.11, port: 8001}      # Raspberry Pi 5  (TODO: put the Pi's Tailscale IP here)
+  fog:   {host: 100.119.213.115, port: 8002}  # dell-fog
+  cloud: {host: 100.79.72.53, port: 8003}     # semrescue-cloud (Chameleon KVM@TACC, m1.xlarge)
+  # glasses = razer-glasses (100.81.70.7) runs the demo / experiments
+
+network:
+  use_proxy: true
+  proxy_ports: {edge: 9001, fog: 9002, cloud: 9003}
+  # Proxies run on the coordinator laptop only to cut a link on purpose (partition tests).
+  # No emulated delay: the real network delay is measured.
+  link_delay_ms: {edge: 0, fog: 0, cloud: 0}
+
+backend:
+  type: mock
+  tiers:
+    edge:  {type: mock}                     # personal facts -> fixed template sentence (fast, private)
+    fog:   {type: ollama, url: "http://127.0.0.1:11434", model: "qwen2.5vl:3b"}
+    cloud: {type: ollama, url: "http://127.0.0.1:11434", model: "qwen2.5vl:3b"}
+    # Alternative cloud: any OpenAI-compatible API (key read from env CLOUD_API_KEY):
+    # cloud: {type: openai_compat, url: "https://api.example.com/v1", model: "...", api_key_env: CLOUD_API_KEY}
+
+sync:
+  interval_s: 2.0        # sync window: how often edge/fog exchange changes with the cloud
+  push_on_write: false   # true = push to cloud right after every write (smaller loss window, more traffic)
+
+coordinator:
+  request_timeout_s: 5.0   # personal lookups and map: answer in well under a second
+  scene_timeout_s: 120.0   # photo questions: a vision model on CPU takes 40-60 s
+  part_deadline_s: 240.0   # max wait for one sub-query, across all backups
+  hedging: false           # off in the prototype: the cloud is used ONLY when edge or fog has failed
+  hedge_factor: 4.0        # hedge after hedge_factor x the tier's average latency ...
+  hedge_min_s: 0.25        # ... but never sooner than this
+  hedge_max_s: 8.0         # ... and never later than this
+  health_interval_s: 1.0   # heartbeat period (Wi-Fi / hotspot / internet, so a bit slower than the sim)
+  health_timeout_s: 0.8
+  down_after_misses: 2     # missed heartbeats before a tier is marked DOWN
+  breaker_failures: 3      # failed requests in a row before the circuit opens
+  breaker_open_s: 5.0      # how long the circuit stays open before a trial request
+  stale_warn_s: 30         # warn the user if a backup answer is older than this
+
+privacy:
+  # Key that encrypts the cloud's copy of personal facts. It exists only on the edge and the
+  # glasses; never copy it to the cloud machine. Created automatically on first run.
+  key_file: secrets/user.key   # copy this file from the Pi to the laptop ONLY (not to fog/cloud)
+
+data:
+  personal: data/personal.json
+  floor_map: data/floor_map.json
+  runtime_dir: runtime

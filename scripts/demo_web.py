@@ -40,7 +40,7 @@ PAGE = Path(__file__).with_name("demo_web.html")
 DFW = ROOT / "data" / "dfw"
 FAULTS = ("normal", "crash", "disconnect")
 OUTCOME_TEXT = {"ok": "answered", "not_found": "not found", "timeout": "no reply",
-                "error": "no connection", "refused": "refused", "cancelled_slow": "too slow, stopped",
+                "error": "no connection", "refused": "refused", "cancelled_slow": "too slow, stopped", "abandoned_down": "DOWN, stopped waiting",
                 "skipped_edge_only": "edge-only, not backed up"}
 
 

@@ -25,14 +25,9 @@ import os
 import httpx
 
 SCENE_PROMPTS = {
-    "scene_read": (
-        "You help a blind traveler in an airport. Read the signs in this photo and answer the "
-        "question in one or two short sentences. Quote the sign text that matters (gate numbers, "
-        "names) and say which way the arrow points: left, right, or straight ahead.\nQuestion: {q}"),
-    "scene_describe": (
-        "You help a blind traveler. In one or two short sentences, describe what is in front of "
-        "the camera that matters for walking safely: people, luggage, obstacles, open space, signs."
-        "\nQuestion: {q}"),
+    # Short prompts: small vision models (moondream) return nothing for long instructions.
+    "scene_read": "{q} Answer in one short sentence: what the sign says and which way to go (left, right, or straight ahead).",
+    "scene_describe": "{q} Answer in one short sentence for a blind person who is walking.",
 }
 FACT_PROMPT = ("You help a visually impaired user. Answer the question in one short sentence, "
                "using only the fact given. Do not add anything else.\nFact: {fact}\nQuestion: {q}\nAnswer:")

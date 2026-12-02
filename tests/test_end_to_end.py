@@ -162,3 +162,29 @@ def test_edge_down_cloud_answer_is_decrypted_on_glasses_edge_only_degrades(clust
     assert gate["parts"][0]["tier"] == "cloud" and gate["parts"][0]["value"] == "E27"
     assert contact["status"] == "failed"                       # graceful: no cloud copy exists
     assert all(a["tier"] != "cloud" for a in contact["parts"][0]["attempts"])
+
+
+def test_inflight_request_is_abandoned_when_tier_goes_down(tmp_path):
+    """A slow photo request to the fog is given up as soon as heartbeats mark the fog DOWN,
+    and the cloud answers, long before the (long) scene timeout."""
+    cfg = load_config()
+    cfg["coordinator"].update(scene_timeout_s=60.0, part_deadline_s=120.0, hedging=False)
+    run(_abandon_case(cfg, tmp_path))
+
+
+async def _abandon_case(cfg, tmp_path):
+    async with LocalCluster(cfg, runtime_dir=tmp_path) as cl:
+        async with Coordinator(cfg, GoldRouter(), fault_tolerant=True) as co:
+            await co.ask("x", {"text": ["Gate A"], "objects": []},
+                         parts=[{"id": "p1", "op": "scene_read", "arg": "", "text": "read"}])
+            await cl.slow("fog", 30000)          # fog now takes 30 s per answer ...
+            task = asyncio.create_task(co.ask("x", {"text": ["Gate A"], "objects": []},
+                                              parts=[{"id": "p1", "op": "scene_read", "arg": "", "text": "read"}]))
+            await asyncio.sleep(0.5)
+            await cl.partition("fog")            # ... and then its link dies
+            r = await task
+            p = r["parts"][0]
+            assert p["status"] == "ok" and p["tier"] == "cloud"
+            assert any(a["outcome"] == "abandoned_down" for a in p["attempts"])
+            assert r["latency_s"] < 10
+        cl.cleanup()

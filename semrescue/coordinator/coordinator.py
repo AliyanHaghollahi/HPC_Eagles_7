@@ -128,11 +128,13 @@ class Coordinator:
         attempts: list[dict] = []
         pending: dict[asyncio.Task, str] = {}
         idx, hedged = 0, False
+        last_launch = time.perf_counter()
 
         def launch():
-            nonlocal idx
+            nonlocal idx, last_launch
             tier = candidates[idx]
             idx += 1
+            last_launch = time.perf_counter()
             pending[asyncio.create_task(self._call(tier, payload))] = tier
 
         launch()
@@ -142,11 +144,25 @@ class Coordinator:
                 if now >= deadline:
                     break
                 can_hedge = self.fault_tolerant and self.ccfg["hedging"] and idx < len(candidates)
-                wait_s = min(self._hedge_delay(candidates[idx - 1]), deadline - now) if can_hedge else deadline - now
+                hedge_at = last_launch + self._hedge_delay(candidates[idx - 1])
+                wait_s = min(max(hedge_at - now, 0.0), deadline - now) if can_hedge else deadline - now
+                if self.fault_tolerant:
+                    wait_s = min(wait_s, 0.25)  # look at the heartbeats while waiting
                 finished, _ = await asyncio.wait(pending, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
-                if not finished:  # slow tier: hedge to the next candidate
-                    if can_hedge:
-                        hedged = True
+                if not finished:
+                    # The health monitor declared the tier we are waiting on DOWN: stop waiting
+                    # for it and fail over now, instead of waiting for the full timeout.
+                    dead = [t for t, tr in pending.items() if not self.health.tiers[tr].available]
+                    if self.fault_tolerant and dead and idx < len(candidates):
+                        for task in dead:
+                            tr = pending.pop(task)
+                            task.cancel()
+                            attempts.append({"tier": tr, "outcome": "abandoned_down",
+                                             "latency_s": round(time.perf_counter() - t0, 4)})
+                        launch()
+                        continue
+                    if can_hedge and time.perf_counter() >= hedge_at:
+                        hedged = True  # slow tier: hedge to the next candidate
                         launch()
                     continue
                 for task in finished:
@@ -179,6 +195,8 @@ class Coordinator:
         # A tier the health monitor already marks DOWN is still tried as a last resort, but
         # with a short timeout, so a known-dead tier cannot hold the user for the full timeout.
         timeout = self.ccfg["request_timeout_s"]
+        if payload["op"].startswith("scene_"):  # vision models can be slow (seconds to minutes on CPU)
+            timeout = self.ccfg.get("scene_timeout_s", timeout)
         if self.fault_tolerant and not self.health.tiers[tier].available:
             timeout = min(timeout, 1.0)
         try:

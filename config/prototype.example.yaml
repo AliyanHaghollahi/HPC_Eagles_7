@@ -32,8 +32,9 @@ sync:
   push_on_write: false   # true = push to cloud right after every write (smaller loss window, more traffic)
 
 coordinator:
-  request_timeout_s: 20.0  # real vision models on CPU take seconds, not milliseconds
-  part_deadline_s: 40.0    # max wait for one sub-query, across all backups
+  request_timeout_s: 5.0   # personal lookups and map: answer in well under a second
+  scene_timeout_s: 120.0   # photo questions: a vision model on CPU takes 40-60 s
+  part_deadline_s: 240.0   # max wait for one sub-query, across all backups
   hedging: false           # off in the prototype: the cloud is used ONLY when edge or fog has failed
   hedge_factor: 4.0        # hedge after hedge_factor x the tier's average latency ...
   hedge_min_s: 0.25        # ... but never sooner than this
