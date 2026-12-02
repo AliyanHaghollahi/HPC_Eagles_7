@@ -6,3 +6,4 @@ pyyaml>=6.0
 cryptography>=42
 matplotlib>=3.8
 pytest>=8.0
+eval_type_backport>=0.2; python_version < "3.10"   # lets Python 3.9 read "X | None" type hints

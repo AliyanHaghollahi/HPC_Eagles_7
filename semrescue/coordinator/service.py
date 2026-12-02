@@ -6,6 +6,8 @@ Runs on the device that plays the smart glasses (e.g. the laptop or a second Pi)
 """
 from __future__ import annotations
 
+from typing import Optional  # pydantic fields: keep Python 3.9 compatible
+
 import argparse
 import contextlib
 
@@ -19,7 +21,7 @@ from .router import GoldRouter, KeywordRouter, SLMRouter
 
 class Ask(BaseModel):
     query: str
-    scene: dict | None = None
+    scene: Optional[dict] = None
     baseline: bool = False
 
 

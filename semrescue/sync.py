@@ -42,16 +42,27 @@ class SyncAgent:
         self.vault = vault              # encrypts personal values before they leave the edge
         self.skip_keys = skip_keys or set()  # edge-only facts: never sent to the cloud
         self.paused = False
-        self._wake = asyncio.Event()
-        self._lock = asyncio.Lock()
+        # Created inside the running event loop (see _primitives): on Python 3.9 an Event/Lock
+        # made outside the loop is bound to the wrong loop and the sync task silently dies.
+        self._wake: asyncio.Event | None = None
+        self._lock: asyncio.Lock | None = None
         self.stats = {"rounds": 0, "ok": 0, "failed": 0, "requests": 0, "bytes": 0,
                       "pushed": 0, "pulled": 0, "last_ok": None}
 
-    def notify_write(self) -> None:
-        if self.push_on_write:
+    def _primitives(self) -> None:
+        if self._wake is None:
+            self._wake, self._lock = asyncio.Event(), asyncio.Lock()
+
+    def wake(self) -> None:
+        if self._wake is not None:
             self._wake.set()
 
+    def notify_write(self) -> None:
+        if self.push_on_write:
+            self.wake()
+
     async def run(self) -> None:
+        self._primitives()
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             self._client = client
             while True:
@@ -65,6 +76,7 @@ class SyncAgent:
     async def sync_once(self) -> bool:
         if self.paused:
             return False
+        self._primitives()
         async with self._lock:
             self.stats["rounds"] += 1
             try:
@@ -81,6 +93,9 @@ class SyncAgent:
                     self._count(body, r)
                     self.store.meta_set(f"push_cursor:{ns}", max_seq)
                     self.stats["pushed"] += len(recs)
+                    if recs:
+                        enc = " (encrypted)" if ns == "personal" and self.vault else ""
+                        self._say(f"sync: sent {len(recs)} {ns} change(s) to the cloud{enc}")
                 for ns in self.plan["pull"]:
                     cursor = int(self.store.meta_get(f"pull_cursor:{ns}", 0))
                     r = await self._client.get(
@@ -90,14 +105,17 @@ class SyncAgent:
                     r.raise_for_status()
                     data = r.json()
                     self._count(None, r)
+                    changed = 0  # echoes of our own pushes change nothing (last-writer-wins)
                     for rec in data["records"]:
                         value = rec["value"]
                         if ns == "personal" and self.vault:
                             value = self.vault.decrypt(value)
-                        self.store.put(ns, rec["key"], value, origin=rec["origin"],
-                                       updated_at=rec["updated_at"])
+                        changed += bool(self.store.put(ns, rec["key"], value, origin=rec["origin"],
+                                                       updated_at=rec["updated_at"]))
                     self.store.meta_set(f"pull_cursor:{ns}", data["cursor"])
                     self.stats["pulled"] += len(data["records"])
+                    if changed:
+                        self._say(f"sync: got {changed} {ns} change(s) from the cloud")
                 self.stats["ok"] += 1
                 self.stats["last_ok"] = time.time()
                 self.store.meta_set("last_sync_ok", self.stats["last_ok"])
@@ -105,6 +123,9 @@ class SyncAgent:
             except (httpx.HTTPError, OSError):
                 self.stats["failed"] += 1
                 return False
+
+    def _say(self, msg: str) -> None:
+        print(f"{time.strftime('%H:%M:%S')}  {self.role.upper():5s}  {msg}", flush=True)
 
     def _count(self, body, resp) -> None:
         self.stats["requests"] += 1

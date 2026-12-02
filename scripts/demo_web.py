@@ -26,13 +26,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from semrescue.cluster import LocalCluster, RemoteCluster  # noqa: E402
-from semrescue.config import TIERS, load_config  # noqa: E402
+from semrescue.config import TIERS, load_config, tier_direct_url  # noqa: E402
 from semrescue.coordinator.coordinator import Coordinator  # noqa: E402
 from semrescue.coordinator.router import GoldRouter  # noqa: E402
 
@@ -62,7 +63,6 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
         q["image_b64"] = (base64.b64encode((DFW / "images" / q["image"]).read_bytes()).decode("ascii")
                           if q.get("image") else None)
     state = {"fault": {t: "normal" for t in TIERS}, "events": [], "busy": False}
-    lock = asyncio.Lock()
     holder: dict = {}
 
     def log(msg: str) -> None:
@@ -74,13 +74,30 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
         while True:
             for t, h in holder["rescue"].status().items():
                 if t in last and last[t] != h["status"]:
-                    if h["status"] == "UP" and state["fault"][t] == "crash":
-                        state["fault"][t] = "normal"
-                        log(f"{t.capitalize()} was restarted automatically (container restart policy) and is back.")
-                    else:
-                        log(f"Health monitor: {t} is {'back up' if h['status'] == 'UP' else 'DOWN (missed heartbeats)'}")
+                    log(f"Health monitor: {t} is {'back up' if h['status'] == 'UP' else 'DOWN (missed heartbeats)'}")
                 last[t] = h["status"]
             await asyncio.sleep(0.25)
+
+    async def watch_restart(tier: str, t_crash: float, limit_s: float = 20.0):
+        """After a crash: find out whether the tier comes back by itself (restart policy) and how fast.
+        A restarted process reports a small uptime, so uptime < time since the crash = new process."""
+        url = tier_direct_url(cfg, tier)
+        async with httpx.AsyncClient(timeout=1.0) as c:
+            while time.time() - t_crash < limit_s:
+                await asyncio.sleep(0.2)
+                try:
+                    h = (await c.get(f"{url}/health")).json()
+                except (httpx.HTTPError, ValueError):
+                    continue
+                if h.get("uptime_s", 1e9) < time.time() - t_crash:
+                    if state["fault"][tier] == "crash":
+                        state["fault"][tier] = "normal"
+                    log(f"{tier.capitalize()} restarted by itself {time.time() - t_crash:.1f} s after the crash "
+                        "(Docker restart policy) and is answering again.")
+                    return
+        if state["fault"][tier] == "crash":
+            log(f"{tier.capitalize()} is still down after {limit_s:.0f} s: it has no restart policy on its device "
+                "(not in Docker). Start it again there, then press Normal.")
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -91,7 +108,7 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
         rescue = Coordinator(cfg, GoldRouter(), fault_tolerant=True)
         await base.start()
         await rescue.start()
-        holder.update(cluster=cluster, base=base, rescue=rescue)
+        holder.update(cluster=cluster, base=base, rescue=rescue, lock=asyncio.Lock())
         watcher = asyncio.create_task(watch_health())
         log("Edge, fog and cloud are running." + (" (simulation)" if sim else " (real devices)"))
         print("Demo ready.", flush=True)
@@ -139,7 +156,12 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
         if cur == "disconnect":
             await cl.heal(tier)
         elif cur == "crash":  # restarted by the restart policy; just wait for it
-            await cl.wait_healthy(tier)
+            try:
+                await cl.wait_healthy(tier, timeout_s=15.0)
+            except RuntimeError:
+                log(f"{tier.capitalize()} is still down. It has no restart policy on its device "
+                    "(not in Docker): start it again there, then press Normal.")
+                return
         if fault == "normal":  # wait until the glasses trust the tier again (heartbeat UP, breaker closed)
             for _ in range(80):
                 h = holder["rescue"].status()[tier]
@@ -148,18 +170,19 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
                 await asyncio.sleep(0.1)
         if fault == "crash":
             await cl.crash(tier)
+            asyncio.create_task(watch_restart(tier, time.time()))
         elif fault == "disconnect":
             await cl.partition(tier)
         state["fault"][tier] = fault
         log({"normal": f"{tier.capitalize()} is back to normal.",
-             "crash": f"{tier.capitalize()} crashed. The restart policy will start it again.",
+             "crash": f"{tier.capitalize()} crashed (process killed on its device).",
              "disconnect": f"{tier.capitalize()} disconnected (still running, link from the glasses cut)."}[fault])
 
     @app.post("/api/fault")
     async def fault(f: Fault):
         if f.tier not in TIERS or f.fault not in FAULTS:
             raise HTTPException(422, "unknown tier or fault")
-        async with lock:
+        async with holder["lock"]:
             state["busy"] = True
             try:
                 await apply(f.tier, f.fault)
@@ -169,7 +192,7 @@ def build_app(cfg: dict, sim: bool, open_url: str | None = None) -> FastAPI:
 
     @app.post("/api/reset")
     async def reset():
-        async with lock:
+        async with holder["lock"]:
             state["busy"] = True
             try:
                 for t in TIERS:

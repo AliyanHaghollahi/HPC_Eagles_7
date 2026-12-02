@@ -10,6 +10,8 @@ Run:  python -m semrescue.tier_service --role edge
 """
 from __future__ import annotations
 
+from typing import Optional  # pydantic fields: keep Python 3.9 compatible
+
 import argparse
 import asyncio
 import os
@@ -41,8 +43,8 @@ class AnswerRequest(BaseModel):
     op: str
     arg: str = ""
     text: str = ""
-    scene: dict | None = None      # simulation: text description of the camera view
-    image_b64: str | None = None   # prototype: the real camera image (JPEG, base64)
+    scene: Optional[dict] = None      # simulation: text description of the camera view
+    image_b64: Optional[str] = None   # prototype: the real camera image (JPEG, base64)
 
 
 class WriteRequest(BaseModel):
@@ -107,8 +109,34 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
                 "last_sync_ok": float(last) if last else None}
 
     # ------------------------------------------------------------ answer
+    tag = {"edge": "EDGE ", "fog": "FOG  ", "cloud": "CLOUD"}[role]
+
+    def say(msg: str) -> None:
+        """One readable line per event, so you can watch which tier does the work."""
+        print(f"{time.strftime('%H:%M:%S')}  {tag}  {msg}", flush=True)
+
     @app.post("/answer")
     async def answer(req: AnswerRequest):
+        t0 = time.perf_counter()
+        what = req.arg or (req.text or "")[:50]
+        photo = f" + photo {len(req.image_b64) * 3 // 4 // 1024} KB" if req.image_b64 else ""
+        backup = "[BACKUP] " if role == "cloud" else ""
+        try:
+            out = await _answer(req)
+        except HTTPException as e:
+            say(f"{backup}{req.op}{photo}  '{what}'  -> refused ({e.status_code}: {e.detail})  "
+                f"{(time.perf_counter() - t0) * 1000:.0f} ms")
+            raise
+        ms = (time.perf_counter() - t0) * 1000
+        took = f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
+        if out.get("encrypted"):
+            result = "sent the ENCRYPTED value (the cloud cannot read it; the glasses decrypt it)"
+        else:
+            result = f"answered: \"{(out.get('answer') or '')[:90]}\""
+        say(f"{backup}{req.op}{photo}  '{what}'  -> {result}  [{took}]")
+        return out
+
+    async def _answer(req: AnswerRequest):
         await maybe_slow()
         if role == "fog" and req.op in PERSONAL_OPS:
             raise HTTPException(403, "privacy rule: personal data is never processed on the fog")
@@ -177,6 +205,9 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
                 applied += store.put(req.ns, r["key"], r["value"], origin=r["origin"],
                                      updated_at=r["updated_at"])
             store.meta_set(f"last_push_from:{req.origin}", time.time())
+            if applied:
+                kind = "encrypted personal facts" if req.ns == "personal" else f"{req.ns} records"
+                say(f"sync: received {applied} {kind} from {req.origin}")
             return {"applied": applied}
 
         @app.get("/sync/pull")
@@ -212,7 +243,7 @@ def create_app(role: str, cfg: dict, seed: bool = True, db_path: str | None = No
             sync_agent.paused = paused
         if interval_s is not None:
             sync_agent.interval_s = interval_s
-            sync_agent._wake.set()  # end the current wait so the new window applies right away
+            sync_agent.wake()  # end the current wait so the new window applies right away
         if push_on_write is not None:
             sync_agent.push_on_write = push_on_write
         if now:
@@ -246,6 +277,8 @@ def main():
     cfg = load_config(args.config, overrides)
     app = create_app(args.role, cfg, seed=not args.no_seed, db_path=args.db)
     t = cfg["tiers"][args.role]
+    print(f"{time.strftime('%H:%M:%S')}  {args.role.upper():5s}  started on port {args.port or t['port']}; "
+          "one line per request below", flush=True)
     uvicorn.run(app, host=args.host or t["host"], port=args.port or t["port"], log_level="warning")
 
 
