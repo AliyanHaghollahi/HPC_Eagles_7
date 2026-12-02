@@ -71,7 +71,7 @@ The questions use 10 photos the team took at DFW Terminal E (`data/dfw/`).
 
 ## Results
 
-**Real devices (single runs, Dec 2 2026):**
+**Real devices (Dec 2 2026; single runs except the edge crash, 3 runs):**
 
 | Measurement | Result |
 |---|---|
@@ -80,7 +80,7 @@ The questions use 10 photos the team took at DFW Terminal E (`data/dfw/`).
 | Personal fact answered by the cloud backup (edge down) | 40 ms |
 | Photo question with the fog down (cloud reads it) | 44.7 s (dead fog attempt dropped after 268 ms) |
 | Photo question, fog healthy (Dell, CPU only) | 80.3 s |
-| Edge crash on the Pi until it answers again | ≤ 5 s (Docker restart policy) |
+| Edge crash on the Pi until it answers again | 1.8–1.9 s over 3 runs (Docker restart policy); the cloud answered in between, 100% complete |
 | Cloud container crash until healthy again | 6 s |
 | Personal facts copied to the cloud | 18 of 19 (emergency contact stays on the Pi) |
 
