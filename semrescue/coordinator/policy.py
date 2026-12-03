@@ -12,7 +12,7 @@ The order is decided by WHO HOLDS THE DATA first and by distance second:
   scene_read       fog       cloud                needs a vision model
   scene_describe   fog       cloud
 
-Version 2 (professor's feedback): the cloud is the ONLY backup tier. The edge is no
+Version 2: the cloud is the ONLY backup tier. The edge is no
 longer a backup for the fog, and the cloud is not used while edge and fog are healthy.
 
 Privacy: the cloud keeps only an encrypted copy of personal facts (see privacy.py) and

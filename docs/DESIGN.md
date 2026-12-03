@@ -2,7 +2,7 @@
 
 Fault-tolerant semantic routing for the smart-glasses system (edge, fog, cloud).
 
-**Version 2 (professor's feedback):** edge and fog are the primary tiers and the **cloud is the
+**Version 2:** edge and fog are the primary tiers and the **cloud is the
 only backup**. Edge fails -> cloud. Fog fails -> cloud (the edge no longer backs up the fog).
 Both fail -> cloud answers what it can. When edge and fog are both healthy the cloud is not used.
 The cloud's copy of personal facts is **encrypted** (key only on the edge and the glasses), and

@@ -1,6 +1,6 @@
 # SemanticRescue v2: from simulation to a real prototype
 
-## 1. What changed (professor's feedback)
+## 1. What changed since the midterm
 
 | Situation | Who answers |
 |---|---|
