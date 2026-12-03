@@ -13,8 +13,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from ..config import load_config
-from .coordinator import Coordinator, InvalidPlanError
-from .router import GoldRouter, KeywordRouter, SLMRouter
+from .coordinator import Coordinator
+from .router import GoldRouter, InvalidPlanError, KeywordRouter, SLMRouter
 
 
 class Ask(BaseModel):

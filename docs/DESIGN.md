@@ -24,7 +24,7 @@ From the glasses' point of view a tier can be in one of four states:
 | F1 | **Tier not available** (crash) | process or device is down | connection refused, immediately | first request fails fast; heartbeat marks it DOWN after 2 misses (~1 s) |
 | F2 | **Tier available but unreachable** (partition) | tier is running, the link is broken (Wi-Fi drop, reverse-SSH tunnel down) | requests hang until the timeout | heartbeat timeouts (DOWN after ~1 s); requests in flight hit the timeout |
 | F3 | **Tier available but slow** (gray failure) | overloaded or thermally throttled Pi | `/health` still answers, real requests are slow | heartbeat does NOT catch it; hedging + circuit breaker do |
-| F4 | **Flapping** | link goes up and down | mix of F2 and success | breaker opens after 3 failures, re-tries after 5 s |
+| F4 | **Flapping** | link goes up and down | mix of F2 and success | breaker opens after 3 consecutive request failures and permits requests again after 5 s |
 
 Each of F1 to F4 can happen to the edge or to the fog, and also to both at once. A cloud failure
 does not hurt answers (edge and fog keep working); it only stops the backups from being refreshed.
@@ -115,10 +115,23 @@ when it is above `stale_warn_s`.
 | Per-request timeout | `coordinator/coordinator.py` | 2 s |
 | Per-sub-query deadline (all backups) | same | 4 s |
 | Failover to the next tier on error or timeout | same | from `policy.py` |
-| Hedged request (slow tier: start the backup in parallel, take the first answer) | same | after 4x the tier's average latency, clamped to 0.25 to 1 s |
-| Circuit breaker per tier | `coordinator/health.py` | opens after 3 failures, trial request after 5 s |
+| Hedged request for a slow tier | same | start a backup after 4x the tier's smoothed answer latency, clamped to 0.25 to 1 s |
+| Circuit breaker per tier | `coordinator/health.py` | opens after 3 consecutive request failures, permits requests again after 5 s |
 | Fault-aware fusion | `coordinator/fusion.py` | template, runs on the glasses |
 | Delta sync with LWW | `sync.py`, `tier_service.py` | every 2 s |
+
+For each part, the coordinator skips tiers with open circuits and tries tiers whose
+heartbeats are up before tiers marked down. When one of the hedged requests returns
+an answer, the coordinator records any canceled requests as `cancelled_slow`
+without counting them as circuit breaker failures.
+
+The coordinator validates that a routing plan has at least one part before sending
+any tier requests for it. Each part must have a unique ID, a supported operation,
+and a string argument. Dependencies must refer to earlier parts in the plan, and
+an argument such as `$p1` must declare `p1` as a dependency. The Ollama router
+falls back to the keyword router if the model request fails or its output fails
+validation. The HTTP `/ask` endpoint returns 422 if the coordinator still receives
+an invalid plan.
 
 The **baseline** is the same pipeline without fault tolerance: primary tier only, same
 timeout, no heartbeat, no hedging, no backups.
@@ -138,10 +151,11 @@ failed answers; sub-answers whose value matches the ground truth).
   Also measures sync requests per minute, and checks that the cloud catches up when the edge
   restarts.
 
-The experiments use the gold sub-query plans in `data/queries.json` so the results measure
-fault tolerance, not routing errors, and the mock backend so the results are repeatable.
-Latencies are emulated (link delay in the proxy, compute time in the tier). Real numbers
-need the testbed run with Ollama (see the README).
+The experiments use reference sub-query plans in `data/queries.json` and the deterministic
+mock backend to measure fault tolerance under repeatable conditions. The proxy emulates
+link delay and each tier emulates its compute time. See the [README](../README.md#experiments)
+for commands and the [example testbed configuration](../config/testbed.example.yaml) for
+running on separate devices with Ollama.
 
 ## 7. Limitations and next steps
 

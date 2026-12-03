@@ -5,8 +5,8 @@ Three interchangeable routers:
                  this one so results measure fault tolerance, not routing mistakes.
   KeywordRouter  small rule-based router for free-text demos; runs anywhere.
   SLMRouter      hook for the trained SLM router from the semantic routing project
-                 (served by Ollama). If its host is down, it falls back to KeywordRouter,
-                 so routing itself survives an edge failure.
+                 (served by Ollama). Falls back to KeywordRouter if the model call
+                 fails or returns an invalid routing plan.
 
 A part looks like:
   {"id": "p2", "op": "map_lookup", "arg": "$p1", "text": "where is that gate", "depends_on": ["p1"]}
@@ -20,6 +20,50 @@ import re
 import httpx
 
 from ..config import load_json
+from .policy import FALLBACK_CHAINS
+
+
+class InvalidPlanError(ValueError):
+    """The routing plan cannot be executed by the coordinator."""
+
+
+def validate_plan(parts: object) -> None:
+    """Require a non-empty plan whose parts are listed in dependency order."""
+    if not isinstance(parts, list) or not parts:
+        raise InvalidPlanError("routing plan must be a non-empty list")
+
+    seen: set[str] = set()
+    for index, part in enumerate(parts, start=1):
+        if not isinstance(part, dict):
+            raise InvalidPlanError(f"part {index} must be an object")
+
+        part_id = part.get("id")
+        if not isinstance(part_id, str) or not part_id:
+            raise InvalidPlanError(f"part {index} has no valid id")
+        if part_id in seen:
+            raise InvalidPlanError(f"duplicate part id: {part_id}")
+
+        op = part.get("op")
+        if not isinstance(op, str) or op not in FALLBACK_CHAINS:
+            raise InvalidPlanError(f"part {part_id} has unsupported operation: {op}")
+        arg = part.get("arg")
+        if not isinstance(arg, str):
+            raise InvalidPlanError(f"part {part_id} must have a string arg")
+        if not isinstance(part.get("text", ""), str):
+            raise InvalidPlanError(f"part {part_id} must have a string text field")
+
+        dependencies = part.get("depends_on")
+        if dependencies is None:
+            dependencies = []
+        if not isinstance(dependencies, list) or not all(isinstance(d, str) for d in dependencies):
+            raise InvalidPlanError(f"part {part_id} has invalid dependencies")
+        unavailable = [d for d in dependencies if d not in seen]
+        if unavailable:
+            names = ", ".join(unavailable)
+            raise InvalidPlanError(f"part {part_id} depends on unknown or later part(s): {names}")
+        if arg.startswith("$") and arg[1:] not in dependencies:
+            raise InvalidPlanError(f"part {part_id} references {arg} without declaring it as a dependency")
+        seen.add(part_id)
 
 
 class GoldRouter:
@@ -93,7 +137,8 @@ class SLMRouter:
         "Split the user's question into parts. For each part output an object with keys "
         "id, op, arg, text, depends_on. op is one of personal_lookup, position, map_lookup, "
         "scene_read, scene_describe. Personal keys: {keys}. Places: {places}. "
-        "Use \"$p1\" as arg when a part needs the value of part p1. "
+        "List each dependency before the part that uses it. Use \"$p1\" as arg when "
+        "a part needs the value of part p1, and include \"p1\" in depends_on. "
         "Reply with a JSON list only.\nQuestion: {query}\nJSON:"
     )
 
@@ -110,11 +155,14 @@ class SLMRouter:
                     "model": self.model, "prompt": prompt, "stream": False, "format": "json",
                     "options": {"temperature": 0, "seed": 0}})
                 r.raise_for_status()
-                parts = json.loads(r.json()["response"])
+                body = r.json()
+                if not isinstance(body, dict) or not isinstance(body.get("response"), str):
+                    raise InvalidPlanError("model response must contain a JSON string")
+                parts = json.loads(body["response"])
                 if isinstance(parts, dict):
                     parts = parts.get("parts", [parts])
-                assert parts and all("op" in p for p in parts)
+                validate_plan(parts)
                 return parts
-        except Exception:
+        except (httpx.HTTPError, ValueError):
             self.used_fallback += 1
             return await self.fallback.route(query)

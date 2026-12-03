@@ -1,11 +1,17 @@
 """Fast unit tests (no network)."""
 import asyncio
+import json
 
+import httpx
+import pytest
+
+from semrescue.config import load_config
+from semrescue.coordinator.coordinator import Coordinator
 from semrescue.coordinator.fusion import fuse
 from semrescue.coordinator.health import CLOSED, DOWN, HALF_OPEN, OPEN, CircuitBreaker
-from semrescue.coordinator.coordinator import Coordinator, InvalidPlanError
 from semrescue.coordinator.policy import FALLBACK_CHAINS, PERSONAL_OPS, WRITE_CHAINS, chain_for
-from semrescue.coordinator.router import KeywordRouter
+from semrescue.coordinator.router import InvalidPlanError, KeywordRouter, SLMRouter, validate_plan
+from semrescue.coordinator.service import create_app
 from semrescue.store import Store
 
 
@@ -118,20 +124,58 @@ def test_route_plan_validation_reports_model_errors_clearly():
         {"id": "p1", "op": "personal_lookup", "arg": "boarding_pass.gate"},
         {"id": "p2", "op": "map_lookup", "arg": "$p1", "depends_on": ["p1"]},
     ]
-    Coordinator._validate_parts(valid)
+    validate_plan(valid)
 
     invalid_plans = [
         ([valid[0], dict(valid[0])], "duplicate part id"),
         ([{"id": "p1", "op": "invent_answer", "arg": ""}], "unsupported operation"),
+        ([dict(valid[0], op=[])], "unsupported operation"),
+        ([dict(valid[0], text=None)], "string text field"),
+        ([dict(valid[0], depends_on={})], "invalid dependencies"),
         ([{"id": "p2", "op": "map_lookup", "arg": "$p1", "depends_on": ["p1"]}],
          "unknown or later"),
         ([{"id": "p1", "op": "map_lookup", "arg": "$missing"}],
          "without declaring it"),
     ]
     for parts, expected in invalid_plans:
-        try:
-            Coordinator._validate_parts(parts)
-        except InvalidPlanError as exc:
-            assert expected in str(exc)
-        else:
-            raise AssertionError(f"plan should have been rejected: {parts}")
+        with pytest.raises(InvalidPlanError, match=expected):
+            validate_plan(parts)
+
+
+@pytest.mark.parametrize("model_output, use_fallback", [
+    ('{"parts": [{"id": "p1", "op": "scene_read", "arg": ""}]}', False),
+    ('[{"id": "p1", "op": "map_lookup", "arg": "$missing"}]', True),
+    ("malformed JSON", True),
+])
+def test_slm_router_validates_model_output_before_using_it(monkeypatch, model_output, use_fallback):
+    def respond(request):
+        assert request.url.path == "/api/generate"
+        return httpx.Response(200, json={"response": model_output})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *, timeout: client)
+    keyword = KeywordRouter()
+    router = SLMRouter("http://ollama.test", "test-model", keyword)
+    query = "Where is my gate?"
+
+    parts = asyncio.run(router.route(query))
+
+    expected = asyncio.run(keyword.route(query)) if use_fallback else json.loads(model_output)["parts"]
+    assert parts == expected
+    assert router.used_fallback == int(use_fallback)
+
+
+def test_ask_returns_422_for_an_invalid_plan():
+    class InvalidRouter:
+        async def route(self, query):
+            return [{"id": "p1", "op": {"name": "personal_lookup"}, "arg": ""}]
+
+    async def ask():
+        app = create_app(load_config(), InvalidRouter())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://coordinator.test") as client:
+            return await client.post("/ask", json={"query": "Where is my gate?"})
+
+    response = asyncio.run(ask())
+    assert response.status_code == 422
+    assert "unsupported operation" in response.json()["detail"]
